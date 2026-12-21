@@ -713,17 +713,30 @@ def commit_prepared_transition(
             )
         except (OSError, InterruptedError) as exc:
             # ZUERST authoritatives Bundle neu einlesen (Pre- vs. Post-Rename trennen!)
-            persisted_ok = False
+            # Reread failure is not proof of rollback. Require evidence
+            # of either exact state before asserting the outcome.
             try:
                 disk_bundle = _load_state_bundle(base_dir)
-                persisted_ok = (
-                    disk_bundle.get("state_hash") == prepared["new_head"]
-                    and leaf_hash in disk_bundle.get("processed_leaves", [])
-                )
-            except (OSError, json.JSONDecodeError):
-                persisted_ok = False
+            except (OSError, json.JSONDecodeError) as read_exc:
+                return {
+                    "outcome": "COMMIT_UNCERTAIN",
+                    "state_hash": None,
+                    "last_confirmed_head": bundle["state_hash"],
+                    "leaf": leaf_hash,
+                    "error": str(exc),
+                    "read_error": str(read_exc),
+                }
 
-            if not persisted_ok:
+            if disk_bundle != bundle and disk_bundle != new_bundle:
+                return {
+                    "outcome": "COMMIT_UNCERTAIN",
+                    "state_hash": None,
+                    "last_confirmed_head": bundle["state_hash"],
+                    "leaf": leaf_hash,
+                    "error": str(exc),
+                }
+
+            if disk_bundle == bundle:
                 # Echter Pre-Rename-Abbruch -> R(Δ) Rollback, Grundzustand bleibt unberührt
                 sink_record = _best_effort_minus_sink(
                     base_dir, intent, f"Rollback R(Δ): Commit-Rename fehlgeschlagen ({exc})"
